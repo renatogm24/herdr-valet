@@ -48,6 +48,7 @@ herdr-valet:
    plugins for that folder (checked as the repo declares them; the repo's MCPs are shown, not
    chosen), and opens Claude in a new tab of the workspace that already holds that repository.
    Errors from the launcher (a bad branch name, a repo not cloned) come back to the page.
+   With `{profile}` in `launch_command`, it also asks which of your `profiles` to start with.
 10. **Manages your projects (optional):** with `project_command` set, the **Projects** view lists
    every project with each worktree's git status. The status covers:
    - Uncommitted files, unpushed commits and commits ahead of the default branch.
@@ -159,7 +160,7 @@ command; cards and config stay.
   resumed, open, or any Claude Code transcript, by the words in its title, summary, first message,
   project, directory or branch (accents ignored, every word must match), best and most recent first.
   No LLM; transcripts are indexed once and re-read only when they change (`data_dir/search/`).
-- `herdr-valet new <id[@branch]> [--model M] [--prompt TEXT] [--plugins SPEC] [--effort LEVEL]` is the page's
+- `herdr-valet new <id[@branch]> [--model M] [--effort LEVEL] [--prompt TEXT] [--plugins SPEC]` is the page's
   New session from the command line (needs the launcher commands).
 - `--effort low|medium|high|xhigh|max` (on `new`, `continue`, `fresh`, `relaunch --mode fresh` and `resume`)
   runs that session alone with `claude --effort LEVEL`. Typing `/effort` into a session instead saves it as

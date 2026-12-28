@@ -134,7 +134,10 @@ DEFAULTS = {
     #   "adhoc:[name]", a dated scratch directory) and prints {"path", "branch", "created",
     #   "project"}; its stderr is the error the page shows. Run by valet.
     # launch_command starts Claude in a new herdr tab in that directory: {path}, {model}, {prompt},
-    #   {plugins} (each already shell-quoted; empty when not chosen) and {claude_args}.
+    #   {plugins} (each already shell-quoted; empty when not chosen), and {profile} if you use it:
+    #   with {profile} in it (and `profiles` set), New session asks which profile to start with.
+    #   {claude_args}, or {effort}: the bare level (empty when not asked), for a launcher that takes it
+    #   by position.
     "projects_command": "",
     "prepare_command": "",
     "launch_command": "",
@@ -916,8 +919,9 @@ def fill(template: str, values: dict, effort: str = "") -> str:
     extra = ["--effort", effort] if effort else []
     q = {k: shlex.quote(str(v or "")) for k, v in values.items()}
     q["claude_args"] = shlex.join(extra)
+    q["effort"] = shlex.quote(effort)  # the bare level, for a launcher that takes it by position
     cmd = template.format(**q)
-    if extra and "{claude_args}" not in template:
+    if extra and "{claude_args}" not in template and "{effort}" not in template:
         words = [w for w in shlex.split(template) if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w)]
         runs_claude = bool(words) and Path(words[0]).name == "claude"
         cmd = f"{cmd} {'' if runs_claude else '-- '}{q['claude_args']}"
@@ -1261,15 +1265,28 @@ def reopen(session_id: str, fork: bool = False, effort: str = "") -> dict:
 TARGET_RE = re.compile(r"^(?:[A-Za-z0-9._-]+(@[A-Za-z0-9._/-]+)?|adhoc:[^/\n]{0,60})$")
 
 
-def new_session(target: str, model: str = "", prompt: str = "", plugins: str = "", effort: str = "") -> dict:
+def launch_profiles() -> bool:
+    """launch_command takes {profile}: New session then asks which profile (account) to start with."""
+    return "{profile}" in CONF["launch_command"] and bool(profiles())
+
+
+def new_session(target: str, model: str = "", prompt: str = "", plugins: str = "", profile: str = "",
+                effort: str = "") -> dict:
     """A new Claude session from the page: prepare_command finds or creates the directory (a branch's
     worktree), then a new herdr tab there runs launch_command. The tab goes in the workspace that
-    already holds that repository, or in a new one named after the project."""
+    already holds that repository, or in a new one named after the project. When launch_command takes
+    {profile}, one is required: a new session has no profile of its own to fall back on."""
     if not TARGET_RE.match(target or ""):
         raise ValueError("pick a project (and a branch, if it uses worktrees)")
     check_effort(effort)
     if not can_launch():
         raise ValueError("new sessions are off: set projects_command, prepare_command and launch_command")
+    if launch_profiles():
+        if not profile:
+            raise ValueError("pick a profile")
+        check_profile(profile)
+    elif profile:
+        raise ValueError("launch_command takes no {profile}")
     if not herdr_running():
         raise HerdrDown("start herdr first")
     prep = json.loads(_run_launcher(CONF["prepare_command"].format(target=shlex.quote(target)), 120))
@@ -1278,9 +1295,11 @@ def new_session(target: str, model: str = "", prompt: str = "", plugins: str = "
         raise ValueError(f"the launcher gave no directory for {target}")
     project = prep.get("project") or target.split("@")[0]
     tab_label = prep.get("branch") or Path(path).name
-    cmd = fill(CONF["launch_command"], {"path": path, "model": model, "prompt": prompt, "plugins": plugins}, effort)
+    cmd = fill(CONF["launch_command"], {"path": path, "model": model, "prompt": prompt, "plugins": plugins,
+                                        "profile": profile}, effort)
     ws_id, pane = open_tab_in_repo(path, tab_label, project, cmd)
-    log(f"new session {target} in {ws_id} ({path}{', new worktree' if prep.get('created') else ''})")
+    log(f"new session {target} in {ws_id} ({path}{', new worktree' if prep.get('created') else ''})"
+        + (f" as {profile}" if profile else "") + (f", effort {effort}" if effort else ""))
     return {"workspace": ws_id, "pane": pane, "path": path, "branch": prep.get("branch"),
             "created": bool(prep.get("created"))}
 
@@ -2375,6 +2394,9 @@ NEW_WORK = re.compile(
 WORK_ID = re.compile(r"\b(?:[A-Z][A-Z0-9]{1,9}-\d+|[Ff]-?\d{2,4}|(?i:avit)\d{4,})\b")
 WORK_ID_STOP = {"utf", "sha", "iso", "tls", "http", "gpt", "rfc"}
 PASTED = re.compile(r"<pasted_content\b.*?</pasted_content>", re.S)
+# Prompts Claude Code delivers on its own (a background agent's result, a message from another
+# session): not the user's words, so the hook never stops them.
+SYSTEM_PROMPT_RE = re.compile(r"\s*<(?:task-notification|cross-session-message)\b")
 # Of a long transcript, the end is enough to know the context and the cache.
 TAIL_BYTES = 512 * 1024
 # What a handoff costs to write, on top of reading the context: about this many output tokens.
@@ -2554,6 +2576,8 @@ def hook(event: dict) -> dict | None:
     pane = os.environ.get("HERDR_PANE_ID")
     tr = Path(event["transcript_path"]) if event.get("transcript_path") else (transcript_path(sid) if sid else None)
     if not (sid and pane and tr and tr.is_file()):
+        return None
+    if SYSTEM_PROMPT_RE.match(prompt):
         return None
     state = _relaunch_state(sid)
     if PARK_HANDOFF_RE.fullmatch(prompt):
@@ -3532,6 +3556,7 @@ def main() -> int:
     nw.add_argument("--model", default="")
     nw.add_argument("--prompt", default="", help="its first message")
     nw.add_argument("--plugins", default="")
+    nw.add_argument("--as", dest="profile", default="", help="the profile, when launch_command takes {profile}")
     nw.add_argument("--effort", choices=EFFORTS, default="",
                     help="claude --effort for this session alone (default: yours); never /effort as its first message")
     args = ap.parse_args()
@@ -3553,7 +3578,7 @@ def main() -> int:
         return 0
     if args.cmd == "new":
         try:
-            r = new_session(args.target, args.model, args.prompt, args.plugins, args.effort)
+            r = new_session(args.target, args.model, args.prompt, args.plugins, args.profile, args.effort)
         except HerdrDown as e:
             print(f"herdr is not running: {e}", file=sys.stderr)
             return 1

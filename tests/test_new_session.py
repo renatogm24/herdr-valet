@@ -110,7 +110,7 @@ class NewSession(unittest.TestCase):
 
     def test_effort_goes_to_claude_after_dashdash(self):
         h = valet.herdr = FakeHerdr({"w2": [str(REPO)]})
-        valet.new_session("proj@feat/x", "opus", "", "", "high")
+        valet.new_session("proj@feat/x", "opus", effort="high")
         run = next(c for c in h.calls if c[:2] == ("pane", "run"))
         self.assertEqual(run[3], f"code launch {WT} --model opus --prompt '' --plugins '' -- --effort high")
         with self.assertRaises(ValueError):
@@ -123,6 +123,45 @@ class NewSession(unittest.TestCase):
         self.assertTrue(r["created"])
         self.assertIn(("workspace", "create", "--cwd", str(OTHER), "--label", "other", "--no-focus"), h.calls)
         self.assertIn(("tab", "rename", "wNEW:t1", "main"), h.calls)
+
+    def test_profile_when_launch_command_takes_it(self):
+        valet.CONF.update(launch_command="my-launch {profile} {path} {model}", profiles="gd:GD,1:GD1")
+        self.assertTrue(valet.launch_profiles())
+        with self.assertRaisesRegex(ValueError, "pick a profile"):
+            valet.new_session("proj@feat/x", "opus")
+        with self.assertRaisesRegex(ValueError, "unknown profile"):
+            valet.new_session("proj@feat/x", "opus", profile="x; rm")
+        h = valet.herdr = FakeHerdr({"w2": [str(REPO)]})
+        valet.new_session("proj@feat/x", "opus", profile="1")
+        run = next(c for c in h.calls if c[:2] == ("pane", "run"))
+        self.assertEqual(run[3], f"my-launch 1 {WT} opus")
+
+    def test_effort_when_launch_command_takes_it(self):
+        valet.CONF["launch_command"] = "my-launch {path} {model} {prompt} {effort}"
+        h = valet.herdr = FakeHerdr({"w1": [str(REPO)]})
+        with self.assertRaisesRegex(ValueError, "effort is one of"):
+            valet.new_session("proj@feat/x", "opus", effort="huge; rm")
+        valet.new_session("proj@feat/x", "opus", effort="xhigh")
+        run = next(c for c in h.calls if c[:2] == ("pane", "run"))
+        self.assertEqual(run[3], f"my-launch {WT} opus '' xhigh")
+        # Not asked: the placeholder becomes an empty argument, so positional launchers keep their order.
+        h = valet.herdr = FakeHerdr({"w1": [str(REPO)]})
+        valet.new_session("proj@feat/x", "opus")
+        run = next(c for c in h.calls if c[:2] == ("pane", "run"))
+        self.assertEqual(run[3], f"my-launch {WT} opus '' ''")
+
+    def test_effort_without_a_placeholder_goes_after_dashdash(self):
+        # Neither {effort} nor {claude_args}: not dropped, appended for the launcher to pass on.
+        h = valet.herdr = FakeHerdr({"w1": [str(REPO)]})
+        valet.new_session("proj@feat/x", "opus", effort="xhigh")
+        run = next(c for c in h.calls if c[:2] == ("pane", "run"))
+        self.assertTrue(run[3].endswith(" -- --effort xhigh"), run[3])
+
+    def test_no_profile_without_it_in_launch_command(self):
+        valet.CONF["profiles"] = "gd:GD,1:GD1"
+        self.assertFalse(valet.launch_profiles())
+        with self.assertRaisesRegex(ValueError, "takes no"):
+            valet.new_session("proj@feat/x", "opus", profile="gd")
 
     def test_launcher_error_is_its_stderr_without_colors(self):
         valet.herdr = FakeHerdr({})

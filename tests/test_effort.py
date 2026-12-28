@@ -63,6 +63,11 @@ class FromTheProcess(unittest.TestCase):
     def test_effort_of_reads_proc(self):
         import subprocess
         p = subprocess.Popen(["sh", "-c", "sleep 5", "sh", "--effort", "high"])
+        for _ in range(100):  # until the exec: before it, /proc shows this runner's command line
+            if b"sleep 5" in Path(f"/proc/{p.pid}/cmdline").read_bytes():
+                break
+            import time
+            time.sleep(0.01)
         saved = valet.session_owners
         try:
             valet.session_owners = lambda sid: [p.pid]
