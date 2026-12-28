@@ -108,6 +108,14 @@ class NewSession(unittest.TestCase):
         self.assertEqual(run[2], "w2:pNEW")
         self.assertEqual(run[3], f"code launch {WT} --model opus --prompt 'fix the tz; it'\"'\"'s '\"'\"'urgent'\"'\"'' --plugins ''")
 
+    def test_effort_goes_to_claude_after_dashdash(self):
+        h = valet.herdr = FakeHerdr({"w2": [str(REPO)]})
+        valet.new_session("proj@feat/x", "opus", "", "", "high")
+        run = next(c for c in h.calls if c[:2] == ("pane", "run"))
+        self.assertEqual(run[3], f"code launch {WT} --model opus --prompt '' --plugins '' -- --effort high")
+        with self.assertRaises(ValueError):
+            valet.new_session("proj@feat/x", effort="huge")
+
     def test_new_workspace_named_after_the_project(self):
         h = valet.herdr = FakeHerdr({"w1": [str(REPO)]})
         r = valet.new_session("other", "", "", "none")

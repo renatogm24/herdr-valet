@@ -74,8 +74,10 @@ CONFIG_FILE = Path(
 DEFAULTS = {
     "idle_days": 3.0,
     # {session_id}, {cwd} and {model} are substituted (already shell-quoted). Runs in the card's
-    # directory, inside a new herdr pane.
-    "resume_command": "claude --resume {session_id}",
+    # directory, inside a new herdr pane. {claude_args}, in this and every other launch template, is
+    # flags for claude itself (`--effort high`), already shell-quoted, or empty; a template without it
+    # still gets them, at the end (after `--` when it runs a launcher of yours: see fill).
+    "resume_command": "claude --resume {session_id} {claude_args}",
     "summary_model": "haiku",
     # How Claude is invoked for the summary. {session_id} is substituted; herdr-valet appends
     # `-p --model ...` and feeds the excerpt on stdin. A wrapper of your own can route summaries
@@ -118,11 +120,11 @@ DEFAULTS = {
     # `continue`: how the fresh session is started, in a new tab of the old one's workspace and
     # directory. {prompt}, {model}, {cwd} and {handoff} are substituted (already shell-quoted);
     # {model} is the one the old session requested, "[1m]" included.
-    "continue_command": "claude --model {model} {prompt}",
+    "continue_command": "claude --model {model} {prompt} {claude_args}",
     # `fork`: a copy of an open conversation, in a new tab next to it, that goes its own way (the
     # original is left as it is). Same placeholders as resume_command; {model} is the one the
     # session requested. A launcher of yours must pass --fork-session on to claude.
-    "fork_command": "claude --resume {session_id} --fork-session --model {model}",
+    "fork_command": "claude --resume {session_id} --fork-session --model {model} {claude_args}",
     # New session from the page (project, branch, model, first message), through a launcher of yours
     # that knows your projects and worktrees. All three set = the page offers it; any empty = off.
     # projects_command prints JSON: [{"id", "label", "context", "type", "path", "source", "plugins",
@@ -132,7 +134,7 @@ DEFAULTS = {
     #   "adhoc:[name]", a dated scratch directory) and prints {"path", "branch", "created",
     #   "project"}; its stderr is the error the page shows. Run by valet.
     # launch_command starts Claude in a new herdr tab in that directory: {path}, {model}, {prompt},
-    #   {plugins} (each already shell-quoted; empty when not chosen).
+    #   {plugins} (each already shell-quoted; empty when not chosen) and {claude_args}.
     "projects_command": "",
     "prepare_command": "",
     "launch_command": "",
@@ -708,6 +710,9 @@ def write_card(session_id: str, label: str, cwd: str | None, reason: str, extra:
         "parked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "reason": reason,
         "profile": profile_of(session_id),
+        # Still running here (park writes the card before it closes the pane): the --effort it was
+        # started with, so resume, restore and fresh start it the same way.
+        "effort": effort_of(session_id),
         "stats": stats(tr) if tr else None,
         "summary": summary,
     }
@@ -868,12 +873,63 @@ def auto(days: float, dry_run: bool) -> list[dict]:
 
 
 # --------------------------------------------------------------------------- resuming
-def resume_command(c: dict, profile: str | None = None, template: str | None = None) -> str:
+# `claude --effort <level>` sets the effort of that session alone. `/effort` typed into a session
+# saves it as the user's default (effortLevel in ~/.claude/settings.json): never the way to open one.
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
+
+def check_effort(effort: str | None) -> str:
+    if effort and effort not in EFFORTS:
+        raise ValueError(f"effort is one of {', '.join(EFFORTS)}, not {effort!r}")
+    return effort or ""
+
+
+def _effort_in(argv: list[str]) -> str:
+    """The value of --effort in a command line, "" without one (or with one claude would reject)."""
+    for i, a in enumerate(argv):
+        if a == "--":
+            break
+        v = argv[i + 1] if a == "--effort" and i + 1 < len(argv) else a[9:] if a.startswith("--effort=") else None
+        if v is not None:
+            return v if v in EFFORTS else ""
+    return ""
+
+
+def effort_of(session_id: str) -> str:
+    """The --effort the session's Claude was started with, from its command line; "" without one
+    (it runs with the user's default). Goes on the card, so resume, restore and fresh keep it."""
+    for pid in session_owners(session_id):
+        try:
+            argv = Path(f"/proc/{pid}/cmdline").read_bytes().decode(errors="replace").split("\0")
+        except OSError:
+            continue
+        if e := _effort_in(argv[1:]):
+            return e
+    return ""
+
+
+def fill(template: str, values: dict, effort: str = "") -> str:
+    """A launch template with its values shell-quoted, and {claude_args}: the flags for claude itself
+    (`--effort high`), or nothing. A template without {claude_args} still gets them, at the end:
+    straight after it when the template runs claude, after `--` when it runs a launcher of yours
+    (`code launch <target> [options] -- <args for claude>`)."""
+    extra = ["--effort", effort] if effort else []
+    q = {k: shlex.quote(str(v or "")) for k, v in values.items()}
+    q["claude_args"] = shlex.join(extra)
+    cmd = template.format(**q)
+    if extra and "{claude_args}" not in template:
+        words = [w for w in shlex.split(template) if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w)]
+        runs_claude = bool(words) and Path(words[0]).name == "claude"
+        cmd = f"{cmd} {'' if runs_claude else '-- '}{q['claude_args']}"
+    return cmd
+
+
+def resume_command(c: dict, profile: str | None = None, template: str | None = None, effort: str = "") -> str:
     """The configured resume command (or `template`), filled with the card's values (shell-quoted).
-    `profile` overrides the one the session ran with."""
-    values = {k: shlex.quote(str(c.get(k) or "")) for k in ("session_id", "cwd", "model")}
-    values["profile"] = shlex.quote(profile or c.get("profile") or profile_of(c["session_id"]))
-    cmd = (template or CONF["resume_command"]).format(**values)
+    `profile` overrides the one the session ran with, `effort` the one on the card."""
+    values = {k: c.get(k) for k in ("session_id", "cwd", "model")}
+    values["profile"] = profile or c.get("profile") or profile_of(c["session_id"])
+    cmd = fill(template or CONF["resume_command"], values, effort or c.get("effort") or "")
     if c.get("config_dir"):
         cmd = f"CLAUDE_CONFIG_DIR={shlex.quote(c['config_dir'])} {cmd}"
     return cmd
@@ -900,7 +956,7 @@ def find_workspace(label: str) -> str | None:
     return None
 
 
-def resume_in_herdr(session_id: str, profile: str | None = None) -> str:
+def resume_in_herdr(session_id: str, profile: str | None = None, effort: str = "") -> str:
     """Resume the card's conversation in herdr (where: open_in_herdr). Returns the workspace id."""
     c = json.loads(card_path(session_id).read_text())
     # The card may name an id the conversation moved on from: resume where it lives now.
@@ -910,7 +966,8 @@ def resume_in_herdr(session_id: str, profile: str | None = None) -> str:
         log(f"{session_id} continued in {target}: resuming that one")
     if profile:
         check_profile(profile)
-    cmd = resume_command(c, profile)
+    check_effort(effort)
+    cmd = resume_command(c, profile, effort=effort)
     if not herdr_running():
         raise HerdrDown(f"cd {shlex.quote(c['cwd'] or str(HOME))} && {cmd}")
     if c["cwd"] and not Path(c["cwd"]).is_dir():
@@ -921,7 +978,7 @@ def resume_in_herdr(session_id: str, profile: str | None = None) -> str:
         raise ValueError(f"this session is already running (claude pid {', '.join(map(str, owners))}): "
                          "switch to it in herdr, or stop it before resuming here")
     ws_id = open_in_herdr(c, cmd)
-    mark_resumed(session_id)
+    mark_resumed(session_id, {"effort": effort} if effort else None)
     _PROFILE_CACHE.pop(session_id, None)
     log(f"resumed {session_id} in {ws_id}" + (f" as {profile}" if profile else ""))
     return ws_id
@@ -1171,11 +1228,13 @@ def open_tab_in_repo(path: str, tab_label: str, ws_label: str, cmd: str) -> tupl
     return ws_id, pane
 
 
-def reopen(session_id: str, fork: bool = False) -> dict:
+def reopen(session_id: str, fork: bool = False, effort: str = "") -> dict:
     """Resume (or fork, with fork_command) a conversation that has no card: one that was resumed
     and then closed, or one valet never parked. It goes in the workspace of its repository."""
+    check_effort(effort)
     if card_path(session_id).exists():
-        return fork_card(session_id) if fork else {"workspace": resume_in_herdr(session_id)}
+        return (fork_card(session_id, effort=effort) if fork
+                else {"workspace": resume_in_herdr(session_id, effort=effort)})
     target = current_session(session_id)
     tr = transcript_path(target)
     if not tr:
@@ -1185,7 +1244,7 @@ def reopen(session_id: str, fork: bool = False) -> dict:
     if not cwd or not Path(cwd).is_dir():
         raise ValueError(f"its directory no longer exists: {cwd or '(unknown)'}")
     c = {"session_id": target, "cwd": cwd, "model": requested_model(tr) or last_model(tr) or ""}
-    cmd = resume_command(c, None, CONF["fork_command"] if fork else None)
+    cmd = resume_command(c, None, CONF["fork_command"] if fork else None, effort)
     if not herdr_running():
         raise HerdrDown(f"cd {shlex.quote(cwd)} && {cmd}")
     # A second copy would write to the same transcript as the one still running; a fork does not.
@@ -1202,12 +1261,13 @@ def reopen(session_id: str, fork: bool = False) -> dict:
 TARGET_RE = re.compile(r"^(?:[A-Za-z0-9._-]+(@[A-Za-z0-9._/-]+)?|adhoc:[^/\n]{0,60})$")
 
 
-def new_session(target: str, model: str = "", prompt: str = "", plugins: str = "") -> dict:
+def new_session(target: str, model: str = "", prompt: str = "", plugins: str = "", effort: str = "") -> dict:
     """A new Claude session from the page: prepare_command finds or creates the directory (a branch's
     worktree), then a new herdr tab there runs launch_command. The tab goes in the workspace that
     already holds that repository, or in a new one named after the project."""
     if not TARGET_RE.match(target or ""):
         raise ValueError("pick a project (and a branch, if it uses worktrees)")
+    check_effort(effort)
     if not can_launch():
         raise ValueError("new sessions are off: set projects_command, prepare_command and launch_command")
     if not herdr_running():
@@ -1218,8 +1278,7 @@ def new_session(target: str, model: str = "", prompt: str = "", plugins: str = "
         raise ValueError(f"the launcher gave no directory for {target}")
     project = prep.get("project") or target.split("@")[0]
     tab_label = prep.get("branch") or Path(path).name
-    cmd = CONF["launch_command"].format(**{k: shlex.quote(v) for k, v in
-                                           (("path", path), ("model", model), ("prompt", prompt), ("plugins", plugins))})
+    cmd = fill(CONF["launch_command"], {"path": path, "model": model, "prompt": prompt, "plugins": plugins}, effort)
     ws_id, pane = open_tab_in_repo(path, tab_label, project, cmd)
     log(f"new session {target} in {ws_id} ({path}{', new worktree' if prep.get('created') else ''})")
     return {"workspace": ws_id, "pane": pane, "path": path, "branch": prep.get("branch"),
@@ -1479,6 +1538,7 @@ def launch_values(live: dict) -> dict:
         "cwd": live["cwd"],
         "model": (requested_model(tr) or last_model(tr)) if tr else "",
         "config_dir": None if config_dir in (None, str(DEFAULT_CONFIG_DIR)) else config_dir,
+        "effort": effort_of(live["session_id"]),
     }
 
 
@@ -1703,14 +1763,16 @@ def retire_handoffs(cwd: str, by: str) -> list[str]:
 
 
 def continue_session(handoff: str, pane_id: str | None = None, keep: bool = False, wait_s: float = 90,
-                     request: str = "") -> dict:
+                     request: str = "", effort: str = "") -> dict:
     """Hand a long conversation over to a fresh one. Opens a tab in the old session's workspace
     and directory running continue_command, whose first message points at the handoff file (and
     carries `request`, what the user wants done next, if any); waits until Claude reports a session
     in it; then parks the old one, its card saying where it went.
 
     Meant to be run from inside the old session (the pane defaults to $HERDR_PANE_ID): closing
-    that pane would kill this process, so the park runs detached and this returns before it."""
+    that pane would kill this process, so the park runs detached and this returns before it.
+    `effort` overrides the one the old session was started with."""
+    check_effort(effort)
     pane_id = pane_id or os.environ.get("HERDR_PANE_ID")
     if not pane_id:
         raise ValueError("which pane? pass --from, or run it inside herdr")
@@ -1735,7 +1797,7 @@ def continue_session(handoff: str, pane_id: str | None = None, keep: bool = Fals
         "session_id": old["session_id"],
         "profile": profile_of(old["session_id"]),
     }
-    cmd = CONF["continue_command"].format(**{k: shlex.quote(v) for k, v in values.items()})
+    cmd = fill(CONF["continue_command"], values, effort or effort_of(old["session_id"]))
     config_dir = str(tr.parents[2]) if tr else str(DEFAULT_CONFIG_DIR)
     if config_dir != str(DEFAULT_CONFIG_DIR):
         cmd = f"CLAUDE_CONFIG_DIR={shlex.quote(config_dir)} {cmd}"
@@ -1961,7 +2023,7 @@ def context_for_new(session_id: str) -> dict:
     return {"context": str(path), "prompt": first_message(path, "", "fresh_prompt"), "cwd": c.get("cwd")}
 
 
-def fork_card(session_id: str, profile: str | None = None) -> dict:
+def fork_card(session_id: str, profile: str | None = None, effort: str = "") -> dict:
     """A copy of a parked conversation in a new tab (fork_command: --resume --fork-session), to ask
     it something else. The card stays parked: the copy has its own session id."""
     if profile:
@@ -1974,7 +2036,7 @@ def fork_card(session_id: str, profile: str | None = None) -> dict:
     if c["cwd"] and not Path(c["cwd"]).is_dir():
         raise ValueError(f"directory no longer exists: {c['cwd']}")
     cmd = resume_command({**c, "session_id": target, "model": requested_model(tr) or c.get("model") or ""},
-                         profile, CONF["fork_command"])
+                         profile, CONF["fork_command"], check_effort(effort))
     if not herdr_running():
         raise HerdrDown(f"cd {shlex.quote(c['cwd'] or str(HOME))} && {cmd}")
     ws_id = open_in_herdr(c, cmd)
@@ -1982,14 +2044,15 @@ def fork_card(session_id: str, profile: str | None = None) -> dict:
     return {"workspace": ws_id}
 
 
-def start_fresh(session_id: str, request: str = "", profile: str | None = None) -> dict:
+def start_fresh(session_id: str, request: str = "", profile: str | None = None, effort: str = "") -> dict:
     """Start a parked session over in herdr without its history: a new Claude in the card's
     directory, with the model it ran, whose first message points at a context file written from
     the card and the transcript (see fresh_context), and carries `request` if there is one.
     Nothing of the old conversation is re-cached. The card moves to history, saying where the
-    context file is. `profile` overrides the one the session ran with."""
+    context file is. `profile` and `effort` override the ones the session ran with."""
     if profile:
         check_profile(profile)
+    check_effort(effort)
     c, target, tr, path = fresh_context_file(session_id)
     values = {
         "prompt": first_message(path, request, "fresh_prompt"),
@@ -1999,13 +2062,14 @@ def start_fresh(session_id: str, request: str = "", profile: str | None = None) 
         "session_id": target,
         "profile": profile or c.get("profile") or profile_of(target),
     }
-    cmd = CONF["continue_command"].format(**{k: shlex.quote(v) for k, v in values.items()})
+    effort = effort or c.get("effort") or ""
+    cmd = fill(CONF["continue_command"], values, effort)
     if c.get("config_dir"):
         cmd = f"CLAUDE_CONFIG_DIR={shlex.quote(c['config_dir'])} {cmd}"
     if not herdr_running():
         raise HerdrDown(f"cd {shlex.quote(values['cwd'])} && {cmd}")
     ws_id = open_in_herdr(c, cmd)
-    mark_resumed(session_id, {"fresh": str(path)})
+    mark_resumed(session_id, {"fresh": str(path), **({"effort": effort} if effort else {})})
     log(f"started {session_id} fresh in {ws_id}, context {path}" + (f", as {profile}" if profile else ""))
     return {"workspace": ws_id, "context": str(path)}
 
@@ -2532,7 +2596,7 @@ def hook(event: dict) -> dict | None:
     return {"decision": "block", "reason": _block_message(plan, signals)}
 
 
-def relaunch(pane_id: str | None, mode: str | None = None, request: str = "") -> dict:
+def relaunch(pane_id: str | None, mode: str | None = None, request: str = "", effort: str = "") -> dict:
     """Relaunch an open session from the page or the CLI. fresh: park it (the card is what the new
     session starts from) and start fresh. handoff: type "relaunch handoff: <request>" into it, so the
     hook has Claude write the handoff and run `continue`; it needs the session idle and the hook."""
@@ -2542,9 +2606,11 @@ def relaunch(pane_id: str | None, mode: str | None = None, request: str = "") ->
         raise ValueError("this session has no conversation yet: nothing to relaunch")
     if not mode:
         mode = relaunch_plan(_file_stats(tr, True))["recommended"]
-        if mode == "handoff" and not hook_installed():
-            mode = "fresh"  # what the page offers without the hook too
+        if mode == "handoff" and (not hook_installed() or effort):
+            mode = "fresh"  # what the page offers without the hook too; and only fresh takes an effort
     request = request.strip()
+    if mode == "handoff" and check_effort(effort):
+        raise ValueError("--effort goes with --mode fresh: a handoff's new session keeps the effort it ran with")
     if mode == "handoff":
         if live["status"] not in QUIET:
             raise ValueError(f"{display_label(live)} is {live['status']}: wait for it to finish")
@@ -2560,7 +2626,7 @@ def relaunch(pane_id: str | None, mode: str | None = None, request: str = "") ->
         if not session_owners(sid):
             break
         time.sleep(0.5)
-    return {"mode": "fresh", **start_fresh(sid, request)}
+    return {"mode": "fresh", **start_fresh(sid, request, effort=effort)}
 
 
 def park_handoff(pane_id: str) -> dict:
@@ -3417,11 +3483,14 @@ def main() -> int:
     r.add_argument("session_id")
     r.add_argument("--as", dest="profile")
     r.add_argument("--fork", action="store_true", help="a copy with its own session id, not the conversation itself")
+    effort_help = "claude --effort for this session alone (default: the one it ran with); never /effort, which changes your default"
+    r.add_argument("--effort", choices=EFFORTS, default="", help=effort_help)
     fr = sub.add_parser("fresh")
     fr.add_argument("session_id")
     fr.add_argument("--print", action="store_true", help="only print the context file it would start from")
     fr.add_argument("--prompt", default="", help="what the new session should do, after reading the context file")
     fr.add_argument("--as", dest="profile", help="start it with this profile instead of the one it ran with")
+    fr.add_argument("--effort", choices=EFFORTS, default="", help=effort_help)
     sw = sub.add_parser("switch")
     sw.add_argument("pane_id")
     sw.add_argument("--as", dest="profile", required=True)
@@ -3430,11 +3499,13 @@ def main() -> int:
     co.add_argument("--from", dest="pane_id")
     co.add_argument("--keep", action="store_true", help="leave the old session open")
     co.add_argument("--prompt-file", help="what the new session should do next, after reading the handoff")
+    co.add_argument("--effort", choices=EFFORTS, default="", help=effort_help)
     rl = sub.add_parser("relaunch")
     rl.add_argument("pane_id", nargs="?", help="default: $HERDR_PANE_ID")
     rl.add_argument("--mode", choices=("fresh", "handoff"), help="default: handoff while the cache is warm, else fresh")
     rl.add_argument("--prompt", default="", help="the new session's request")
     rl.add_argument("--prompt-file", help="the same, from a file")
+    rl.add_argument("--effort", choices=EFFORTS, default="", help=effort_help + " (only with --mode fresh)")
     rl.add_argument("--detached", action="store_true", help=argparse.SUPPRESS)
     sub.add_parser("hook", help="Claude Code UserPromptSubmit hook: reads the event on stdin")
     for name in ("restart", "fork"):
@@ -3461,6 +3532,8 @@ def main() -> int:
     nw.add_argument("--model", default="")
     nw.add_argument("--prompt", default="", help="its first message")
     nw.add_argument("--plugins", default="")
+    nw.add_argument("--effort", choices=EFFORTS, default="",
+                    help="claude --effort for this session alone (default: yours); never /effort as its first message")
     args = ap.parse_args()
 
     if args.cmd == "search":
@@ -3480,7 +3553,7 @@ def main() -> int:
         return 0
     if args.cmd == "new":
         try:
-            r = new_session(args.target, args.model, args.prompt, args.plugins)
+            r = new_session(args.target, args.model, args.prompt, args.plugins, args.effort)
         except HerdrDown as e:
             print(f"herdr is not running: {e}", file=sys.stderr)
             return 1
@@ -3544,10 +3617,10 @@ def main() -> int:
             if args.cmd == "switch":
                 print(switch(args.pane_id, args.profile))
             elif card_path(args.session_id).exists():
-                print(json.dumps(fork_card(args.session_id, args.profile)) if args.fork
-                      else resume_in_herdr(args.session_id, args.profile))
+                print(json.dumps(fork_card(args.session_id, args.profile, args.effort)) if args.fork
+                      else resume_in_herdr(args.session_id, args.profile, args.effort))
             else:  # no card: one already resumed and closed, or never parked
-                print(json.dumps(reopen(args.session_id, args.fork)))
+                print(json.dumps(reopen(args.session_id, args.fork, args.effort)))
         except HerdrDown as e:
             print(f"herdr is not running; by hand: {e}", file=sys.stderr)
             return 1
@@ -3568,7 +3641,7 @@ def main() -> int:
                     "model": last_model(tr), "last_activity": mtime_iso(tr)}
                 print(fresh_context({**c, "session_id": tr.stem}, tr), end="")
             else:
-                print(json.dumps(start_fresh(args.session_id, args.prompt, args.profile), ensure_ascii=False))
+                print(json.dumps(start_fresh(args.session_id, args.prompt, args.profile, args.effort), ensure_ascii=False))
         except HerdrDown as e:
             print(f"herdr is not running; by hand: {e}", file=sys.stderr)
             return 1
@@ -3578,7 +3651,7 @@ def main() -> int:
     elif args.cmd == "continue":
         try:
             request = Path(args.prompt_file).read_text() if args.prompt_file else ""
-            r = continue_session(args.handoff, args.pane_id, args.keep, request=request)
+            r = continue_session(args.handoff, args.pane_id, args.keep, request=request, effort=args.effort)
         except HerdrDown as e:
             print(f"herdr is not running: {e}", file=sys.stderr)
             return 1
@@ -3607,10 +3680,11 @@ def main() -> int:
                 if args.mode == "handoff":
                     raise ValueError('from inside the session, type "relaunch handoff: <request>" instead')
                 f = _request_file(live["session_id"], request)
-                detach(["relaunch", live["pane_id"], "--mode", "fresh", "--prompt-file", str(f)])
+                detach(["relaunch", live["pane_id"], "--mode", "fresh", "--prompt-file", str(f),
+                        *(["--effort", args.effort] if args.effort else [])])
                 print(f"relaunching {display_label(live)} fresh: it parks in a moment and a new tab opens next to it")
                 return 0
-            print(json.dumps(relaunch(live["pane_id"], args.mode, request), ensure_ascii=False))
+            print(json.dumps(relaunch(live["pane_id"], args.mode, request, args.effort), ensure_ascii=False))
         except HerdrDown as e:
             print(f"herdr is not running: {e}", file=sys.stderr)
             return 1

@@ -42,6 +42,11 @@ is about to close, and anything running in the background (subagents, tasks) is 
 | To know where an open session stands | `recap <pane_id>` | A summary without closing it |
 | To know what a session costs | `stats <session_id>` | Context, compactions, estimated cost |
 
+For an effort other than the user's default, `--effort low|medium|high|xhigh|max` on `new`,
+`continue`, `relaunch --mode fresh`, `fresh` or `resume`; never `/effort` as the first message,
+because it changes the global default. A parked card keeps the `--effort` its session was started
+with, so `resume`, `restore`, `fresh` and `restart` start it the same way.
+
 Never run `park`, `restart`, `relaunch`, `continue`, `park-all` or `--force` on your own
 initiative. If one would help (a full context, a newly installed MCP), suggest it and wait for a
 yes.

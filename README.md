@@ -150,17 +150,23 @@ command; cards and config stay.
 ## Use
 
 - Page: `http://127.0.0.1:8790` (the port is `8790 + (uid - 1000)`; on macOS, 8790).
-- CLI: `herdr-valet live`, `list`, `park [pane_id]`, `resume <session_id> [--as PROFILE] [--fork]`,
+- CLI: `herdr-valet live`, `list`, `park [pane_id]`, `resume <session_id> [--as PROFILE] [--fork] [--effort LEVEL]`,
   `switch <pane_id> --as PROFILE`, `restart [pane_id]`, `fork [pane_id]`,
-  `relaunch [pane_id] [--mode fresh|handoff] [--prompt TEXT]`, `hook`,
+  `relaunch [pane_id] [--mode fresh|handoff] [--prompt TEXT] [--effort LEVEL]`, `hook`,
   `park-all [--dry-run]`, `restore`, `recap <pane_id>`, `stats <session_id>`,
   `auto --dry-run` (what it would park), `sync [--dry-run]`, `feed [--dry-run]`, `config`.
 - `herdr-valet search <words> [--limit N] [--json]` finds a session you worked on: parked, closed,
   resumed, open, or any Claude Code transcript, by the words in its title, summary, first message,
   project, directory or branch (accents ignored, every word must match), best and most recent first.
   No LLM; transcripts are indexed once and re-read only when they change (`data_dir/search/`).
-- `herdr-valet new <id[@branch]> [--model M] [--prompt TEXT] [--plugins SPEC]` is the page's New session
-  from the command line (needs the launcher commands).
+- `herdr-valet new <id[@branch]> [--model M] [--prompt TEXT] [--plugins SPEC] [--effort LEVEL]` is the page's
+  New session from the command line (needs the launcher commands).
+- `--effort low|medium|high|xhigh|max` (on `new`, `continue`, `fresh`, `relaunch --mode fresh` and `resume`)
+  runs that session alone with `claude --effort LEVEL`. Typing `/effort` into a session instead saves it as
+  your default for every session (`effortLevel` in `~/.claude/settings.json`). It reaches claude through
+  `{claude_args}` in the launch templates; a template without it gets the flags at the end (after `--`
+  when it runs a launcher). Parking reads the flag off the running Claude and keeps it on the card, so
+  `resume`, `restore`, `fresh` and `restart` start the session with the same effort; `--effort` overrides it.
 
 ### From inside Claude Code: the `valet` plugin
 
