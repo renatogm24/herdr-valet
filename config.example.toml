@@ -8,8 +8,12 @@
 # {session_id}, {cwd}, {model} and {profile} are substituted, already shell-quoted. If the session belonged
 # to another account (CLAUDE_CONFIG_DIR), that is prepended automatically.
 # Examples: "claude --resume {session_id} --model {model}", or your own launcher that sets
-# secrets or flags: "my-launcher resume {session_id}".
-# resume_command = "claude --resume {session_id}"
+# secrets or flags: "my-launcher resume {session_id} -- {claude_args}".
+# {claude_args}, here and in continue_command, fork_command and launch_command: flags for claude itself
+# (`--effort high`, from --effort or the card), already shell-quoted, or empty. Without it in the
+# template they still go, at the end: right after `claude ...`, or after `--` for a launcher of yours,
+# which must then pass what follows `--` on to claude.
+# resume_command = "claude --resume {session_id} {claude_args}"
 
 # Model that writes each card's summary (claude -p --model ...).
 # summary_model = "haiku"
@@ -60,7 +64,7 @@
 # "my-launcher new --as {profile} --model {model} {session_id} {prompt}".
 # continue_prompt is the first message of `continue`, fresh_prompt that of `fresh` ({handoff} = the
 # file's path).
-# continue_command = "claude --model {model} {prompt}"
+# continue_command = "claude --model {model} {prompt} {claude_args}"
 # continue_prompt = "Continue the work handed over in {handoff}: read it first, then carry on from where it leaves off."
 # fresh_prompt = "Pick up the work of an earlier session from {handoff}: read it first, say in a few lines where things stand and what the next step is, then wait for the user."
 
@@ -80,7 +84,7 @@
 # `fork`: how a copy of an open conversation starts, in a new tab next to it. Same placeholders as
 # resume_command; {model} is the one the session requested. A launcher of yours must pass
 # --fork-session on to claude.
-# fork_command = "claude --resume {session_id} --fork-session --model {model}"
+# fork_command = "claude --resume {session_id} --fork-session --model {model} {claude_args}"
 
 # New session from the page (project, branch, model, first message). It needs a launcher of yours
 # that knows your projects and worktrees; with any of the three empty, the page doesn't offer it.
@@ -95,11 +99,11 @@
 #   in the same repository, or in a new one named after the project. With {profile} in it too
 #   (and `profiles` set), New session asks which profile to start with and requires one: for a
 #   launcher per account, e.g. "my-launch {profile} {path} …".
-#   {effort} is the level `herdr-valet new --effort` asked for (low, medium, high, xhigh, max; empty
-#   when not asked), for a launcher that passes it on as `claude --effort`.
+#   {claude_args} (see resume_command), or {effort}: the bare level `--effort` asked for (empty when not
+#   asked), for a launcher that takes it by position.
 # projects_command = "my-launcher projects --json"
 # prepare_command = "my-launcher prepare {target} --json"
-# launch_command = "my-launcher launch {path} --model {model} --prompt {prompt} --plugins {plugins}"
+# launch_command = "my-launcher launch {path} --model {model} --prompt {prompt} --plugins {plugins} -- {claude_args}"
 
 # The Projects view (create, clone, add, edit and remove projects; clean up worktrees). Off while
 # empty. {args} becomes the shell-quoted arguments, always ending in --json, of one of:

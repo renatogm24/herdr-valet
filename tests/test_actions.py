@@ -35,12 +35,19 @@ class Actions(unittest.TestCase):
         for p in valet.DATA.glob("*.json"):
             p.unlink()
         self.closed, self.resumed = [], []
+        # Put back in tearDown: other test files use the real ones.
+        self.saved = {k: getattr(valet, k) for k in ("herdr_running", "close_pane", "kill_strays", "resume_in_herdr",
+                                                      "write_card", "live_sessions")}
         valet.herdr_running = lambda: True
         valet.close_pane = lambda s: self.closed.append(s["pane_id"])
         valet.kill_strays = lambda sid: []
         valet.resume_in_herdr = lambda sid, profile=None: self.resumed.append(sid) or "w1"
         valet.write_card = lambda sid, label, cwd, reason, extra=None: {"session_id": sid, **(extra or {})}
         os.environ.pop("HERDR_PANE_ID", None)
+
+    def tearDown(self):
+        for k, v in self.saved.items():
+            setattr(valet, k, v)
 
     def test_park_all_refuses_while_a_session_works_but_not_for_its_own_pane(self):
         valet.live_sessions = lambda: [live("a", "w1:p1", 1, 1), live("b", "w1:p2", 1, 2, "working")]

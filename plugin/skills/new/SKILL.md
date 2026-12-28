@@ -27,9 +27,8 @@ herdr-valet new <id>[@<branch>] [--as <profile>] [--model <model>] [--effort <le
 - **`--prompt`:** the goal, in the user's words. Without one, the session starts and waits.
 - **`--model`:** only when the user asked (`opus`, `opusplan`, `sonnet`, `haiku`). Without it,
   Claude's default.
-- **`--effort`:** only when the user asked (`low`, `medium`, `high`, `xhigh`, `max`). Without it,
-  the default of that model. It needs `{effort}` in `launch_command`; if valet says the launcher
-  takes none, say so and do not start the session at another level.
+- **`--effort low|medium|high|xhigh|max`:** for an effort other than the user's default, only when
+  asked. Never `/effort` as the first message: it changes the user's global default.
 - **Where it opens:** in the herdr workspace that already holds that repository, or in a new one
   named after the project. This session is not touched.
 

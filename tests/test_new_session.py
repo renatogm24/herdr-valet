@@ -108,6 +108,14 @@ class NewSession(unittest.TestCase):
         self.assertEqual(run[2], "w2:pNEW")
         self.assertEqual(run[3], f"code launch {WT} --model opus --prompt 'fix the tz; it'\"'\"'s '\"'\"'urgent'\"'\"'' --plugins ''")
 
+    def test_effort_goes_to_claude_after_dashdash(self):
+        h = valet.herdr = FakeHerdr({"w2": [str(REPO)]})
+        valet.new_session("proj@feat/x", "opus", effort="high")
+        run = next(c for c in h.calls if c[:2] == ("pane", "run"))
+        self.assertEqual(run[3], f"code launch {WT} --model opus --prompt '' --plugins '' -- --effort high")
+        with self.assertRaises(ValueError):
+            valet.new_session("proj@feat/x", effort="huge")
+
     def test_new_workspace_named_after_the_project(self):
         h = valet.herdr = FakeHerdr({"w1": [str(REPO)]})
         r = valet.new_session("other", "", "", "none")
@@ -142,10 +150,12 @@ class NewSession(unittest.TestCase):
         run = next(c for c in h.calls if c[:2] == ("pane", "run"))
         self.assertEqual(run[3], f"my-launch {WT} opus '' ''")
 
-    def test_no_effort_without_it_in_launch_command(self):
-        valet.herdr = FakeHerdr({"w1": [str(REPO)]})
-        with self.assertRaisesRegex(ValueError, "no {effort}"):
-            valet.new_session("proj@feat/x", "opus", effort="xhigh")
+    def test_effort_without_a_placeholder_goes_after_dashdash(self):
+        # Neither {effort} nor {claude_args}: not dropped, appended for the launcher to pass on.
+        h = valet.herdr = FakeHerdr({"w1": [str(REPO)]})
+        valet.new_session("proj@feat/x", "opus", effort="xhigh")
+        run = next(c for c in h.calls if c[:2] == ("pane", "run"))
+        self.assertTrue(run[3].endswith(" -- --effort xhigh"), run[3])
 
     def test_no_profile_without_it_in_launch_command(self):
         valet.CONF["profiles"] = "gd:GD,1:GD1"
